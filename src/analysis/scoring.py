@@ -126,6 +126,81 @@ def compute_score_matrix(
     return scores, artist_ids
 
 
+BLOCK_ORDER = ("text", "duration", "release", "collaboration")
+
+
+def _block_sims(numeric, text_sim, collab_sim, album_sim, numeric_centroid, rows=None):
+    """The four per-block similarities (BLOCK_ORDER) that _blocks_to_score weights."""
+    values = numeric if rows is None else numeric[rows]
+    duration = _bounded_distance(values, numeric_centroid, slice(0, 1))
+    release = (_bounded_distance(values, numeric_centroid, slice(1, None)) + album_sim) / 2
+    return np.stack([text_sim, duration, release, collab_sim], axis=-1)
+
+
+def compute_block_tensor(
+    features: FeatureSet,
+    profiles: dict[str, ArtistProfile],
+    leave_one_out: bool = True,
+) -> tuple[np.ndarray, list[str]]:
+    """Per-block version of :func:`compute_score_matrix` (used by the learned scorer).
+
+    Returns ``(blocks, artist_ids)`` with ``blocks[i, j, k]`` the block-``k``
+    (``BLOCK_ORDER``) similarity of track ``i`` to artist ``j``. The weighted sum
+    ``blocks @ [WEIGHTS[b] for b in BLOCK_ORDER]`` equals ``compute_score_matrix``.
+    Leave-one-out and the single-track fallback follow the same rules, per block.
+    """
+    numeric = features.numeric.toarray()
+    artist_ids = list(profiles)
+    n_tracks = len(features.frame)
+    blocks = np.empty((n_tracks, len(artist_ids), len(BLOCK_ORDER)))
+    for column, artist_id in enumerate(artist_ids):
+        profile = profiles[artist_id]
+        text = cosine_similarity(features.text, profile.text_centroid).ravel()
+        collaborators = (
+            cosine_similarity(features.collaborators, profile.collaborator_centroid).ravel()
+            if features.collaborators.shape[1] else np.zeros(n_tracks)
+        )
+        album = cosine_similarity(features.album, profile.album_centroid.reshape(1, -1)).ravel()
+        blocks[:, column, :] = _block_sims(numeric, text, collaborators, album, profile.numeric_centroid)
+    if not leave_one_out:
+        return blocks, artist_ids
+
+    col_index = {artist_id: i for i, artist_id in enumerate(artist_ids)}
+    assigned_ids = features.frame["artist_id"].astype(str).to_numpy()
+    text_dense = features.text.toarray()
+    album_dense = features.album.toarray()
+    has_collab = features.collaborators.shape[1] > 0
+    collab_dense = features.collaborators.toarray() if has_collab else None
+    for artist_id in profiles:
+        members = np.where(assigned_ids == artist_id)[0]
+        n_a = len(members)
+        column = col_index[artist_id]
+        if n_a <= 1:
+            others = [c for c in range(len(artist_ids)) if c != column]
+            for i in members:
+                if others:
+                    blocks[i, column, :] = blocks[i, others, :].mean(axis=0)
+            continue
+        text_sum = text_dense[members].sum(axis=0)
+        album_sum = album_dense[members].sum(axis=0)
+        numeric_sum = numeric[members].sum(axis=0)
+        collab_sum = collab_dense[members].sum(axis=0) if has_collab else None
+        for i in members:
+            text_sim = cosine_similarity(
+                text_dense[i:i + 1], ((text_sum - text_dense[i]) / (n_a - 1)).reshape(1, -1)).ravel()
+            album_sim = cosine_similarity(
+                album_dense[i:i + 1], ((album_sum - album_dense[i]) / (n_a - 1)).reshape(1, -1)).ravel()
+            collab_sim = (
+                cosine_similarity(collab_dense[i:i + 1],
+                                  ((collab_sum - collab_dense[i]) / (n_a - 1)).reshape(1, -1)).ravel()
+                if has_collab else np.zeros(1)
+            )
+            blocks[i, column, :] = _block_sims(
+                numeric, text_sim, collab_sim, album_sim,
+                (numeric_sum - numeric[i]) / (n_a - 1), rows=np.array([i]))[0]
+    return blocks, artist_ids
+
+
 def score_tracks(
     features: FeatureSet,
     profiles: dict[str, ArtistProfile],
