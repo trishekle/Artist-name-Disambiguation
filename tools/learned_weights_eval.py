@@ -139,7 +139,8 @@ def evaluate_fold(held: str, train: list[TrialData], test: list[TrialData]) -> d
         shuf += [_auc(t.impostor[t.keep], scorer_gaps(t, shuffled)["learned"]) for t in test]
     shuf = [a for a in shuf if a == a]
     res = {"n_train_rows": int(len(y)), "coef": coefficients(model),
-           "shuffled_auc": float(np.mean(shuf)) if shuf else float("nan")}
+           "shuffled_auc": float(np.mean(shuf)) if shuf else float("nan"),
+           "per_trial_auc": per_trial}
     for name in per_trial:
         aucs = np.array([a for a in per_trial[name] if not np.isnan(a)])
         imp_g, cl_g = np.concatenate(pooled[name][0]), np.concatenate(pooled[name][1])
@@ -306,6 +307,11 @@ def main(argv=None):
     cmd = "python tools/learned_weights_eval.py " + " ".join(argv if argv is not None else sys.argv[1:])
     report = build_report(groups, results, cmd.strip(), args.trials, args.train_trials, runtime)
     (out_dir / "learned_weights_results.md").write_text(report, encoding="utf-8")
+    rows = [{"variant": var, "mode": mode, "size": size, "held_out": g, "trial": i,
+             "scorer": name, "auc": auc}
+            for (var, mode, size, g), r in results.items()
+            for name, aucs in r["per_trial_auc"].items() for i, auc in enumerate(aucs)]
+    pd.DataFrame(rows).to_csv(out_dir / "learned_weights_per_trial.csv", index=False)
     dump = {"|".join(map(str, k)): v for k, v in results.items()}
     (out_dir / "learned_weights_results.json").write_text(json.dumps(dump, indent=1), encoding="utf-8")
     print(f"\nWrote {out_dir / 'learned_weights_results.md'} (runtime {runtime / 60:.1f} min)")
