@@ -2,8 +2,7 @@
 
 An exploratory study of a focused question: **can metadata alone identify
 misattributed tracks among same-name artists?** Different artists sometimes share
-an exact name (two "WITCH", three "Funhouse"), and tracks occasionally get
-credited to the wrong one. This project builds a transparent, metadata-only
+an exact name, and tracks occasionally get credited to the wrong one. This project builds a transparent, metadata-only
 pipeline that scores how well each track fits each same-name artist, reframes
 those scores as a bipartite **track ↔ artist graph**, flags mismatches as
 **review candidates**, and then **evaluates honestly whether the approach
@@ -20,10 +19,6 @@ reported the opposite; that was due to bugs in the evaluation, documented honest
 below.) It is a *review-candidate* tool with a tunable precision/recall
 trade-off, not an auto-corrector, and it is not pitched as a replacement for
 Spotify's audio+metadata system (see *Background*).
-
-> The tool's output is a **review signal, not proof** — a flagged track means
-> "worth a human look," not "confirmed wrong." Analysis uses **metadata only**
-> (names, durations, albums, collaborators) — never audio.
 
 ## Background
 
@@ -43,16 +38,6 @@ mislabels, but not whole-album ones (see *Evaluation & findings*).
 ## Demo
 
 ![Interactive graph demo](docs/Demo_v1.gif)
-
-<!--
-To record this GIF:
-1. Run `streamlit run app.py` and open it in your browser.
-2. Record a ~10-15s clip: pick a group, show the agreement rate, pan/zoom the
-   graph, toggle "review candidates only", click a track to inspect its scores.
-3. Save it as docs/Demo_v1.gif (a screen recorder like ScreenToGif or the macOS
-   screen recorder exported to GIF works well; keep it under ~5 MB).
-The docs/ folder is tracked, so commit the GIF and this image will render.
--->
 
 ## Data and credentials (read first)
 
