@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from src.analysis import data_source
 from src.analysis.features import load_features
@@ -34,7 +35,7 @@ def test_available_groups_filters_single_id(tmp_path, monkeypatch):
     assert "Twins" in groups
     assert "Solo" not in groups
 
-
+@pytest.mark.skipif(not data_source.available.groups(),reason="needs local data/")
 def test_available_groups_on_real_data():
     # Known from the repo's shipped CSVs: Funhouse and WITCH are analyzable.
     groups = data_source.available_groups()

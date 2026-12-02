@@ -153,6 +153,18 @@ otherwise crashes collection in this environment.)
 
 ## Evaluation & findings
 
+### Why synthetic injection instead of a hand-labeled set
+
+Streaming platforms like Spotify already attribute catalogs correctly in the
+vast majority of cases; same-name misattribution is a niche case. This project
+ingests by verified artist IDs, and a MusicBrainz cross-check of 94 tracks found
+no real misattributions. A hand-labeled set would therefore contain almost no
+positives to measure recall on, and hand-labeling hundreds of tracks to find a
+handful of errors was not practical. Synthetic injection is the workaround that
+made the most sense: it plants known errors, so recall and AUC can be measured
+directly. Real data is still used for what it can measure: the false-positive
+rate on verified-correct tracks.
+
 The project is evaluated with a **controlled synthetic-injection experiment**,
 not just eyeballing. The idea: start from a same-name group whose tracks are all
 verified-correct, deliberately relabel some tracks to the *wrong* same-name
@@ -195,8 +207,9 @@ compute AUC. AUC std across trials is 0.01–0.05 for every group except Sublime
 where it is 0.12.)
 
 **Finding:** with a correct evaluation, **metadata alone carries a strong signal
-for stray single-track mislabels** (it does not hold for whole-release
-misattributions; see *Robustness checks* below). ROC AUC of 0.92–0.99 on five of six groups (where
+for single-track (track-level) misattribution**. This result is scoped to that
+case: it does not carry over to whole-release misattribution (AUC about 0.6; see
+*Robustness checks* below). ROC AUC of 0.92–0.99 on five of six groups (where
 0.5 is no signal) means the score gap separates planted impostors from correct
 tracks well, and recall sits above the random-flag baseline on every group.
 Sublime is the weakest case: AUC 0.78 still shows a signal, but its 31%
@@ -233,9 +246,54 @@ misattributions usually move whole releases, so this is the more realistic test.
 | Leave-one-group-out threshold (5% FPR on the other five groups), track, 10 tracks | threshold ≈ 0.05 in every fold; held-out FPR 4.8% ± 3.2%, recall 66% ± 16% |
 | Same, release, 1 album | held-out FPR 5.0% ± 4.8%, recall 18% ± 22% (0% on Funhouse and Sublime) |
 | Block ablation, track injection | removing **text** costs the most (AUC 0.92 → 0.78); collaboration alone ≈ 0.54, duration alone ≈ 0.62 |
-| Block ablation, track injection (note) | text alone (AUC 0.95) scores slightly higher than the full weighted model (0.92), so the hand-set weights are not optimal |
+| Block ablation, track injection (note) | text alone (AUC 0.95) beats the full weighted score (0.92), and dropping the duration block raises AUC to 0.96, so the hand-set weights are not optimal |
 | Block ablation, release injection | text alone falls to 0.49; release-year/position block alone is best (0.73) |
 | Real MusicBrainz-verified tracks at gap > 0.0536 (median LOGO threshold) | 1 of 94 flagged (1.1%; Funhouse 0/37, WITCH 1/57) |
+
+**Era-based injection.** `tools/era_eval.py` varies *which* items are moved. The
+target artist is drawn first, then the impostor tracks (10) or album (1) are
+chosen by distance between their release year and the target artist's median
+release year: *matched* (closest, hardest), *mismatched* (farthest, easiest) or
+*random*. 20 seeded trials per setting; tracks of single-track artists are
+excluded; trials where a group cannot supply enough eligible items are skipped
+(Funhouse and Sublime skip some). Genre-based impostors are not tested because
+no genre data is ingested. Mean ± std across 6 groups:
+
+| Injection | Era | ROC AUC | Recall at 5% FPR |
+|-----------|-----|:-------:|:----------------:|
+| Track, 10 | matched | 0.58 ± 0.23 | 15% ± 18% |
+| Track, 10 | mismatched | 0.70 ± 0.23 | 36% ± 36% |
+| Track, 10 | random | 0.91 ± 0.06 | 64% ± 17% |
+| Release, 1 album | matched | 0.52 ± 0.26 | 11% ± 15% |
+| Release, 1 album | mismatched | 0.68 ± 0.28 | 26% ± 33% |
+| Release, 1 album | random | 0.61 ± 0.25 | 19% ± 24% |
+
+When impostors come from the same era as the target artist, track-level AUC
+falls from 0.91 to 0.58, so part of the earlier track-level signal is era
+(release year and album-title text). Per-group values vary widely (track mode,
+era-matched: RAINBOW 0.91, Morphine 0.86, WITCH 0.33, Funhouse 0.35). Note that
+AUC below 0.5 on some groups means the moved items look *more* like the target
+artist than the true one in these small groups. The per-group tables are in
+the `tools/era_eval.py` output.
+
+**Bug re-introduction check.** `tools/bug_regression_eval.py` re-creates each old
+bug in turn (track injection, 10 tracks, 20 trials, same seeds as
+`tools/injection_eval.py`) to confirm the fixed pipeline does not show it. The
+year-regex bug is simulated inside the script; the source is unchanged.
+Mean across 6 groups:
+
+| Configuration | Recall (default rule) | FPR | ROC AUC |
+|---------------|:--------------------:|:---:|:-------:|
+| Current (all fixes) | 87.7% | 18.3% | 0.920 |
+| Self-leakage only (no leave-one-out) | 53.9% | 10.1% | 0.796 |
+| Year-regex bug only | 87.3% | 19.0% | 0.915 |
+| Injection leak only (true id kept in credits) | 41.6% | 18.1% | 0.537 |
+| All three bugs | 20.6% | 10.3% | 0.417 |
+
+With all three bugs, WITCH recall is 0.5% (AUC 0.05), matching the original
+failure. Self-leakage and the injection leak each cost a lot; the year-regex
+bug alone costs little (AUC 0.920 → 0.915), so it was the least important of the
+three.
 
 **Headline caveat: the strong track-level result does not hold for whole-release
 misattributions.** When an entire album is moved, AUC drops from about 0.92 to
@@ -248,6 +306,44 @@ profile, so its tracks look like they fit there. Metadata-only scoring as built
 here can catch stray single-track mislabels with a threshold near 0.05 that
 transfers across groups. It should not be relied on to catch misattributed
 releases. Full per-group tables are in the script's report output.
+
+### Learned block weights
+
+`tools/learned_weights_eval.py` tests an opt-in alternative to the hand-set
+weights: a logistic regression (StandardScaler + LogisticRegression, default
+regularisation) on the four leave-one-out block similarities, with one row per
+(track, same-name artist) pair and label 1 for the track's true artist. A track's
+gap is the best other artist's probability minus the credited artist's. The
+evaluation is leave-one-group-out over the 6 groups: the model and the 1% / 5%
+FPR thresholds are fit on injected trials of 5 groups and applied to the 6th.
+**A2** fits TF-IDF and the scaler on the held-out group's own tracks without
+labels (the default pipeline). **A1** fits them on the training groups only. The
+default scorer is unchanged. Mean ± std over held-out groups, 20 test trials per
+group:
+
+| Setting | Variant | Weighted (default) | Text only | Learned | Recall at 5% FPR (weighted / text / learned) |
+|---------|:-------:|:------------------:|:---------:|:-------:|:--------------------------------------------:|
+| Track, 10 | A2 | 0.920 ± 0.070 | 0.950 ± 0.064 | **0.963 ± 0.063** | 68% / 76% / 86% |
+| Track, 10 | A1 | 0.854 ± 0.105 | 0.782 ± 0.097 | **0.911 ± 0.112** | 63% / 51% / 77% |
+| Release, 1 album | A2 | 0.584 ± 0.260 | 0.485 ± 0.246 | **0.655 ± 0.283** | 18% / 11% / 40% |
+| Release, 1 album | A1 | 0.541 ± 0.266 | 0.457 ± 0.213 | **0.626 ± 0.251** | 32% / 34% / 48% |
+
+Mean standardized coefficients (A2, track / release): release 2.62 / 2.53,
+text 1.04 / 0.91, collaboration 0.98 / 0.53, duration 0.22 / 0.18. They are
+similar in every fold.
+
+The learned weights beat both the hand-set weights and text alone in all four
+settings, and beat text alone in every held-out group in three of them (5 of 6 in
+track A1). The model leans mostly on the release block, which the hand-set
+weights gave only 0.15. That does not fix release-level misattributions. In
+release mode the release block alone (AUC 0.73) still beats the learned
+combination (0.66), and Funhouse and Sublime stay below 0.5. The 5% FPR threshold
+also transfers poorly to some groups: on Sublime the learned scorer's held-out
+FPR is 33% (A2) and 40% (A1). The shuffled-label control averages 0.57 (A2,
+track mode) rather than exactly 0.5, with folds ranging from 0.41 to 0.69, so
+fold-level differences of a few points are noise. With 6 groups and synthetic
+injection, this is evidence that the hand-set weights are poorly chosen, not a
+tuned production model.
 
 ### A real evaluation set (Reddit → Spotify → MusicBrainz → score)
 

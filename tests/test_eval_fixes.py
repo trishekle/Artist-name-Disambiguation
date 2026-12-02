@@ -58,6 +58,31 @@ def test_leave_one_out_lowers_outlier_assigned_score(tmp_path):
     assert with_loo[outlier_row, a_col] < without_loo[outlier_row, a_col]
 
 
+def test_default_scoring_is_leave_one_out(tmp_path):
+    """Regression lock: the default must be leave-one-out (old bug: self-leakage)."""
+    csv = tmp_path / "group.csv"
+    _outlier_group_frame().to_csv(csv, index=False)
+    features = load_features(csv)
+    profiles = build_artist_profiles(features)
+    default, _ = compute_score_matrix(features, profiles)
+    loo, _ = compute_score_matrix(features, profiles, leave_one_out=True)
+    leaky, _ = compute_score_matrix(features, profiles, leave_one_out=False)
+    assert np.array_equal(default, loo)
+    assert not np.allclose(default, leaky)
+    a_col = list(profiles).index("A")
+    assert (default[:4, a_col] != leaky[:4, a_col]).all()
+
+
+def test_release_year_feature_is_not_constant(tmp_path):
+    """Regression lock: the old regex made release_year all NaN -> a constant column."""
+    csv = tmp_path / "group.csv"
+    _outlier_group_frame().to_csv(csv, index=False)
+    features = load_features(csv)
+    years = features.frame["release_year"]
+    assert years.notna().all()
+    assert years.nunique() > 1
+
+
 def test_non_assigned_scores_unchanged_by_loo(tmp_path):
     csv = tmp_path / "group.csv"
     _outlier_group_frame().to_csv(csv, index=False)

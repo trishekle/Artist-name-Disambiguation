@@ -54,8 +54,67 @@ def _collaborator_documents(frame: pd.DataFrame) -> list[str]:
     ]
 
 
-def load_features(csv_path: str | Path) -> FeatureSet:
-    """Load and transform one enriched CSV, preserving row/track-ID alignment."""
+@dataclass
+class FittedTransformers:
+    """Pre-fit encoders so a group can be transformed with statistics from OTHER groups."""
+
+    medians: pd.Series
+    scaler: StandardScaler
+    encoder: OneHotEncoder
+    text_tfidf: TfidfVectorizer
+    collab_tfidf: TfidfVectorizer | None
+
+
+def _numeric_frame(frame: pd.DataFrame) -> pd.DataFrame:
+    year = _release_year(frame["album_release_date"])
+    return frame[NUMERIC_COLUMNS[:-1]].assign(release_year=year).apply(pd.to_numeric, errors="coerce")
+
+
+def _text_values(frame: pd.DataFrame) -> pd.Series:
+    return frame["track_name"].fillna("") + " " + frame["album_name"].fillna("")
+
+
+def fit_transformers(frames: list[pd.DataFrame]) -> FittedTransformers:
+    """Fit scaler, album encoder and both TF-IDF vocabularies on the given frames only."""
+    frame = pd.concat(frames, ignore_index=True)
+    numeric_values = _numeric_frame(frame)
+    medians = numeric_values.median().fillna(0.0)
+    filled = numeric_values.fillna(medians)
+    filled["explicit"] = frame["explicit"].fillna(False).astype(bool).astype(float)
+    scaler = StandardScaler().fit(filled)
+    encoder = OneHotEncoder(handle_unknown="ignore", sparse_output=True).fit(
+        frame[["album_type"]].fillna("unknown"))
+    text_tfidf = TfidfVectorizer(lowercase=True, ngram_range=(1, 2)).fit(_text_values(frame))
+    docs = _collaborator_documents(frame)
+    collab = TfidfVectorizer(token_pattern=r"[^ ]+", lowercase=False).fit(docs) if any(docs) else None
+    return FittedTransformers(medians, scaler, encoder, text_tfidf, collab)
+
+
+def _transform_with(frame: pd.DataFrame, fitted: FittedTransformers) -> FeatureSet:
+    frame = frame.copy().reset_index(drop=True)
+    frame["release_year"] = _release_year(frame["album_release_date"])
+    numeric_values = _numeric_frame(frame).fillna(fitted.medians)[NUMERIC_COLUMNS]
+    numeric_values = numeric_values.fillna(0.0)
+    numeric_values["explicit"] = frame["explicit"].fillna(False).astype(bool).astype(float)
+    explicit = numeric_values[["explicit"]].to_numpy()
+    numeric = sparse.hstack(
+        [sparse.csr_matrix(fitted.scaler.transform(numeric_values)), sparse.csr_matrix(explicit)],
+        format="csr")
+    album = fitted.encoder.transform(frame[["album_type"]].fillna("unknown"))
+    text = fitted.text_tfidf.transform(_text_values(frame))
+    collaborators = (
+        fitted.collab_tfidf.transform(_collaborator_documents(frame))
+        if fitted.collab_tfidf is not None else sparse.csr_matrix((len(frame), 0))
+    )
+    return FeatureSet(frame, numeric, album.tocsr(), text.tocsr(), collaborators.tocsr())
+
+
+def load_features(csv_path: str | Path, transformers: FittedTransformers | None = None) -> FeatureSet:
+    """Load and transform one enriched CSV, preserving row/track-ID alignment.
+
+    By default scaler/TF-IDF/encoder are fit on this file's own rows. Passing
+    ``transformers`` (see :func:`fit_transformers`) applies pre-fit ones instead.
+    """
     frame = pd.read_csv(csv_path)
     missing = sorted(REQUIRED_COLUMNS - set(frame.columns))
     if missing:
@@ -67,6 +126,9 @@ def load_features(csv_path: str | Path) -> FeatureSet:
         raise ValueError(f"{csv_path} contains no tracks.")
     if frame["track_id"].isna().any() or frame["artist_id"].isna().any():
         raise ValueError("track_id and artist_id must be present for every row.")
+
+    if transformers is not None:
+        return _transform_with(frame, transformers)
 
     frame = frame.copy().reset_index(drop=True)
     frame["release_year"] = _release_year(frame["album_release_date"])
